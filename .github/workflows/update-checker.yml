@@ -1,0 +1,35 @@
+name: Update Checker
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check latest LEDE source commit
+        id: source
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source remote add origin https://github.com/coolsnowwolf/lede.git
+          git -C source fetch --depth=1 origin master
+          commit=$(git -C source rev-parse FETCH_HEAD)
+          short=$(git -C source rev-parse --short FETCH_HEAD)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "short=$short" >> "$GITHUB_OUTPUT"
+
+      - name: Report source revision
+        run: |
+          {
+            echo '## LEDE source status'
+            echo
+            echo "Latest master commit: \\`${{ steps.source.outputs.short }}\\`."
+            echo
+            echo 'This workflow only reports the current upstream revision. It does not automatically modify the firmware configuration.'
+          } >> "$GITHUB_STEP_SUMMARY"
