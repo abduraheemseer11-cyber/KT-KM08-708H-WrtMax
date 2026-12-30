@@ -30,9 +30,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Node.js 12 in the selected LEDE feed requires Python 2.7
+      # while the Ubuntu 22.04 runner provides Python 3 by default.
+      - name: Set up Python 2.7 for legacy packages
+        uses: actions/setup-python@v5
+        with:
+          python-version: '2.7.18'
+
       - name: Initialize build environment
         run: |
           set -euxo pipefail
+          python --version
+          python3 --version
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
@@ -73,11 +82,18 @@ jobs:
           chmod +x "$DIY_P2_SH"
           cd openwrt
           CONFIG_FILE=.config "$GITHUB_WORKSPACE/$DIY_P2_SH"
+
           echo 'Selected target:'
           grep -E '^CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)=' .config
           grep -E '^CONFIG_TARGET_ramips_mt7621_DEVICE_.*=y$' .config
+
           count=$(grep -Ec '^CONFIG_TARGET_ramips_mt7621_DEVICE_.*=y$' .config || true)
-          test "$count" -eq 1 || { echo "Expected exactly one mt7621 device profile; found $count"; exit 1; }
+          test "$count" -eq 1 || {
+            echo "Expected exactly one mt7621 device profile; found $count" >&2
+            exit 1
+          }
+
+          # This check matches the current .config target.
           grep -q '^CONFIG_TARGET_ramips_mt7621_DEVICE_raisecom_msg1500-x-00=y$' .config
 
       - name: Optional SSH session
@@ -108,12 +124,16 @@ jobs:
           set -euxo pipefail
           cd openwrt
           echo "Building with $(nproc) threads"
+
           if ! make -j"$(nproc)"; then
             echo 'Parallel build failed; retrying serially with verbose output.'
             make -j1 V=s
           fi
+
+          # Reached only if the build command above completed successfully.
           echo "status=success" >> "$GITHUB_OUTPUT"
-          grep '^CONFIG_TARGET.*DEVICE.*=y' .config | sed -E 's/.*DEVICE_(.*)=y/\1/' > "$GITHUB_WORKSPACE/DEVICE_NAME"
+          grep '^CONFIG_TARGET.*DEVICE.*=y' .config | \
+            sed -E 's/.*DEVICE_(.*)=y/\1/' > "$GITHUB_WORKSPACE/DEVICE_NAME"
           echo "FILE_DATE=$(date +'%Y%m%d-%H%M')" >> "$GITHUB_ENV"
           echo "SOURCE_COMMIT=$(git -C . rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
@@ -123,15 +143,21 @@ jobs:
         run: |
           set -euxo pipefail
           TARGET_DIR="openwrt/bin/targets/ramips/mt7621"
-          test -d "$TARGET_DIR" || { echo "Target output directory not found: $TARGET_DIR"; exit 1; }
+          test -d "$TARGET_DIR" || {
+            echo "Target output directory not found: $TARGET_DIR" >&2
+            exit 1
+          }
+
           find "$TARGET_DIR" -maxdepth 1 -type f -printf '%f\n' | sort
-          if ! find "$TARGET_DIR" -maxdepth 1 -type f \( -name '*raisecom*' -o -name '*msg1500*' \) | grep -q .; then
+
+          if ! find "$TARGET_DIR" -maxdepth 1 -type f \
+            \( -name '*raisecom*' -o -name '*msg1500*' \) | grep -q .; then
             echo 'ERROR: No firmware filename identifying the expected board was found.' >&2
             exit 1
           fi
+
           mkdir -p firmware-artifacts
-          cp -av "$TARGET_DIR"/* firmware-artifacts/
-          rm -rf firmware-artifacts/packages
+          find "$TARGET_DIR" -maxdepth 1 -type f -exec cp -av {} firmware-artifacts/ \;
           (cd firmware-artifacts && sha256sum * > SHA256SUMS)
           echo "artifact_path=firmware-artifacts" >> "$GITHUB_OUTPUT"
 
